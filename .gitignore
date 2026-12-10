@@ -60,3 +60,9 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# Artefatos de build local
+dist/
+
+# Pasta criada pelo app do Claude ao entregar arquivos
+Claude outputs/
