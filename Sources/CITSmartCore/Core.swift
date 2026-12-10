@@ -51,7 +51,7 @@ public enum Diff {
         for (id, ticket) in new.tickets.sorted(by: { $0.key < $1.key }) {
             if let previous = old.tickets[id] {
                 if previous.status != ticket.status {
-                    output.append(Change(ticket: ticket, type: "status", message: "\(previous.status) → \(ticket.status)"))
+                    output.append(Change(ticket: ticket, type: "status", message: "\(previous.status) -> \(ticket.status)"))
                 }
                 if let oldSignature = old.occurrenceSignatures[id], let newSignature = new.occurrenceSignatures[id], oldSignature != newSignature {
                     output.append(Change(ticket: ticket, type: "occurrence", message: "Nova movimentação ou comentário"))

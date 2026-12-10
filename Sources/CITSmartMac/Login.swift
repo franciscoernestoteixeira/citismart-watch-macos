@@ -32,17 +32,31 @@ enum LoginError: LocalizedError {
         return true
     }
 
-    func present(_ request: AuthRequest) async throws -> String {
+    /// Em modo silencioso não há janela: a webview carrega fora da tela e o
+    /// resultado sai pelo mesmo caminho. Sem resposta do SSO em 15 segundos,
+    /// desiste, senão a chamada ficaria pendurada.
+    func present(_ request: AuthRequest, silent: Bool = false) async throws -> String {
         redirectURI = request.redirectURI
         expectedState = request.state
         finished = false
         return try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
             let configuration = WKWebViewConfiguration()
-            // Store efêmero: o login não deixa sessão de navegador residual na máquina.
-            configuration.websiteDataStore = .nonPersistent()
+            // Store persistente de propósito: é essa sessão que permite abrir
+            // chamados depois, sem novo login. "Sair da conta" apaga tudo.
+            configuration.websiteDataStore = .default()
             let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 720), configuration: configuration)
             view.navigationDelegate = self
+
+            if silent {
+                self.webView = view
+                view.load(URLRequest(url: request.url))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                    self?.finish(.failure(LoginError.cancelled))
+                }
+                return
+            }
+
             let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             window.title = "Entrar no CITSmart"
             window.contentView = view

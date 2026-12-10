@@ -96,7 +96,10 @@ public actor AuthClient {
     let config: OIDCConfig
     public init(config: OIDCConfig = OIDCConfig()) { self.config = config }
 
-    public func authorizationRequest() throws -> AuthRequest {
+    /// Com `silent`, acrescenta prompt=none: o SSO não desenha nada, ou devolve
+    /// o código porque a sessão dele ainda está viva, ou devolve erro. Serve
+    /// para reconectar sem incomodar quem acabou de ligar a máquina.
+    public func authorizationRequest(silent: Bool = false) throws -> AuthRequest {
         let verifier = PKCE.verifier()
         guard let challenge = PKCE.challenge(for: verifier) else { throw MonitorError.malformed }
         let state = UUID().uuidString
@@ -112,6 +115,7 @@ public actor AuthClient {
             .init(name: "code_challenge", value: challenge),
             .init(name: "code_challenge_method", value: "S256")
         ]
+        if silent { components.queryItems?.append(.init(name: "prompt", value: "none")) }
         guard let url = components.url else { throw MonitorError.malformed }
         return AuthRequest(url: url, verifier: verifier, state: state, redirectURI: config.redirectURI)
     }

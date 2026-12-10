@@ -55,6 +55,7 @@ private enum Secret {
     private var lastTickets: [Ticket] = []
     private var session: SessionUser?
     private var loginWindow: LoginWindow?
+    private let portalWindow = PortalWindow()
     private var config: CITSmartCore.Settings {
         if let data = defaults.data(forKey: "settings"), let settings = try? JSONDecoder().decode(CITSmartCore.Settings.self, from: data) { return settings }
         return CITSmartCore.Settings()
@@ -86,14 +87,16 @@ private enum Secret {
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
         rebuildMenu()
-        if config.configured {
-            refresh()
-        } else {
-            configureServer(firstRun: true)
-        }
         // Uma consulta por ciclo já renova o token, desde que o intervalo fique
         // abaixo da validade do refresh (1800s).
         applyPollInterval()
+        // A configuração abre um laço modal. Rodar isso dentro do
+        // applicationDidFinishLaunching trava a inicialização antes do app
+        // entrar no run loop, então fica para o ciclo seguinte.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.config.configured { self.refresh() } else { self.configureServer(firstRun: true) }
+        }
     }
     /// Silhueta do logotipo como template, para acompanhar claro e escuro.
     /// Fora do bundle (swift run) cai no símbolo do sistema.
@@ -420,6 +423,10 @@ private enum Secret {
         }
         refresh()
     }
+    /// Vai para o navegador do sistema de propósito. A aplicação de página
+    /// única do portal chama /_api/logout toda vez que carrega, encerrando a
+    /// sessão em uso. Dentro do app isso derrubaria a sessão do monitor e
+    /// exigiria novo login.
     @objc private func openPortal() {
         guard let url = URL(string: config.oidc.myRequestsURL), url.scheme == "https" else { return }
         NSWorkspace.shared.open(url)
@@ -429,7 +436,7 @@ private enum Secret {
         guard let id = sender.representedObject as? String,
               let link = lastTickets.first(where: { $0.id == id })?.url,
               let url = URL(string: link), url.scheme == "https" else { openPortal(); return }
-        NSWorkspace.shared.open(url)
+        portalWindow.open(url, title: "Chamado #\(id)")
     }
     @objc private func signIn() {
         // Uma janela de login por vez; cliques repetidos reaproveitam a aberta.
@@ -474,11 +481,35 @@ private enum Secret {
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn { signIn() }
     }
+    private func hasUsableCredential() -> Bool {
+        guard let tokens = Secret.readTokens() else { return false }
+        return tokens.accessValid || tokens.refreshValid
+    }
+    /// Autenticação sem interface. O refresh do SSO dura 1800s, bem menos que a
+    /// sessão do navegador; depois de desligar a máquina, é isso que evita
+    /// pedir login toda manhã.
+    private func trySilentSignIn() async -> Bool {
+        do {
+            let auth = AuthClient(config: config.oidc)
+            let request = try await auth.authorizationRequest(silent: true)
+            let window = LoginWindow()
+            loginWindow = window
+            let code = try await window.present(request, silent: true)
+            loginWindow = nil
+            let tokens = try await auth.exchange(code: code, verifier: request.verifier)
+            Secret.writeTokens(tokens)
+            return true
+        } catch {
+            loginWindow = nil
+            return false
+        }
+    }
     @objc private func signOut() {
         guard confirm("Sair da conta?",
                       "Você vai precisar entrar de novo para continuar acompanhando seus chamados. A tela de login abre em seguida.",
                       "Sair da conta") else { return }
         Secret.clearTokens()
+        PortalWindow.clearSession()
         session = nil
         allTickets = []
         lastTickets = []
@@ -507,19 +538,31 @@ private enum Secret {
     private func refresh() {
         guard !running else { return }
         let settings = config
-        guard Secret.readTokens() != nil else {
+        guard hasUsableCredential() else {
+            // Sem credencial utilizável, tenta reconectar em silêncio antes de
+            // declarar o estado. A sessão do SSO costuma durar mais que o refresh.
             session = nil
             allTickets = []
             lastTickets = []
             totalCount = 0
-            stateMessage = "Não autenticado"
-            rebuildMenu(); return
+            stateMessage = "Reconectando…"
+            rebuildMenu()
+            Task { @MainActor in
+                if await self.trySilentSignIn() {
+                    self.refresh()
+                } else {
+                    self.stateMessage = "Não autenticado"
+                    self.rebuildMenu()
+                }
+            }
+            return
         }
         running = true
         stateMessage = "Consultando…"
         rebuildMenu()
         let storage = Store(directory: directory)
         Task {
+            var expired = false
             do {
                 try await ensureSession(settings)
                 guard let requester = session?.id else { throw MonitorError.unauthorized }
@@ -566,13 +609,24 @@ private enum Secret {
                     allTickets = []
                     lastTickets = []
                     stateMessage = "Sessão expirada"
-                    offerSignIn("Não foi possível ver seus chamados", "Seu acesso expirou.")
+                    expired = true
                 } else {
                     stateMessage = "Erro: \(error.localizedDescription)"
                 }
             }
             running = false
             rebuildMenu()
+            // Fora do bloco de propósito: offerSignIn dispara nova consulta, e
+            // com running ainda ligado ela seria descartada, deixando o menu
+            // parado em "Consultando…".
+            if expired {
+                // Antes de incomodar, tenta reconectar sozinho.
+                if await self.trySilentSignIn() {
+                    self.refresh()
+                } else {
+                    self.offerSignIn("Não foi possível ver seus chamados", "Seu acesso expirou.")
+                }
+            }
         }
     }
     /// Login silencioso não dá retorno nenhum: o menu está fechado nessa hora.
